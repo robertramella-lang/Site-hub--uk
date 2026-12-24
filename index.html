@@ -47,11 +47,16 @@
     <main id="view-container" class="space-y-4"></main>
   </div>
 
+  <!-- Full-size Photo Modal -->
+  <div id="photo-modal" class="fixed inset-0 bg-black/80 hidden items-center justify-center p-4 z-50" onclick="this.classList.add('hidden'); this.classList.remove('flex');">
+    <img id="photo-modal-img" src="" alt="Site log photo" class="max-h-[85vh] max-w-full rounded-lg shadow-2xl" />
+  </div>
+
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
     import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
     import {
-      getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, onSnapshot, query, orderBy
+      getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, onSnapshot, query
     } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
     const firebaseConfig = {
@@ -96,7 +101,9 @@
     }
 
     function saveLocal() {
-      localStorage.setItem(`sitehub_${APP_ID}`, JSON.stringify(state.data));
+      try {
+        localStorage.setItem(`sitehub_${APP_ID}`, JSON.stringify(state.data));
+      } catch (_) {}
     }
 
     function loadLocal() {
@@ -104,6 +111,28 @@
         const raw = localStorage.getItem(`sitehub_${APP_ID}`);
         if (raw) state.data = JSON.parse(raw);
       } catch (_) {}
+    }
+
+    function compressImage(file, maxWidth = 800, quality = 0.65) {
+      return new Promise((resolve, reject) => {
+        if (!file || !file.size) return resolve("");
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("Could not read image"));
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onerror = () => reject(new Error("Invalid image"));
+          img.onload = () => {
+            const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.round(img.width * scale);
+            canvas.height = Math.round(img.height * scale);
+            canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL("image/jpeg", quality));
+          };
+          img.src = ev.target.result;
+        };
+        reader.readAsDataURL(file);
+      });
     }
 
     function colRef(db, name) {
@@ -127,7 +156,9 @@
             onSnapshot(
               query(colRef(db, key)),
               (snap) => {
-                state.data[key] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+                state.data[key] = snap.docs
+                  .map((d) => ({ id: d.id, ...d.data() }))
+                  .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
                 render();
               },
               (err) => {
@@ -180,6 +211,18 @@
       return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     }
 
+    function photoThumb(photo) {
+      if (!photo) return "";
+      return `<img src="${photo}" alt="Attached photo" onclick="window.__openPhoto(this.src)" class="mt-2 h-24 w-auto rounded-lg border cursor-pointer object-cover" />`;
+    }
+
+    window.__openPhoto = (src) => {
+      const modal = document.getElementById("photo-modal");
+      document.getElementById("photo-modal-img").src = src;
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+    };
+
     function render() {
       document.querySelectorAll(".tab-btn").forEach((btn) => {
         const active = btn.dataset.tab === state.tab;
@@ -209,17 +252,27 @@
             <input name="weather" placeholder="Weather (e.g. Dry, 9°C)" required class="border rounded-lg px-3 py-2 text-sm" />
             <input name="headcount" type="number" min="0" placeholder="Headcount" required class="border rounded-lg px-3 py-2 text-sm" />
             <button class="bg-slate-900 text-white rounded-lg px-4 py-2 text-sm font-semibold">Add Entry</button>
-            <input name="notes" placeholder="Work completed / delays" required class="border rounded-lg px-3 py-2 text-sm md:col-span-4" />
+            <input name="notes" placeholder="Work completed / delays" required class="border rounded-lg px-3 py-2 text-sm md:col-span-2" />
+            <label class="text-xs text-slate-600 flex items-center gap-2 border rounded-lg px-3 py-2 bg-slate-50 md:col-span-2 cursor-pointer">
+              <span>📷 Photo:</span>
+              <input name="photoFile" type="file" accept="image/*" capture="environment" class="text-xs w-full" />
+            </label>
           </form>
           <div class="space-y-2">${diary.map((d) => `
             <div class="bg-white p-4 rounded-xl border flex justify-between gap-2">
-              <div><div class="font-semibold text-sm">${escapeHtml(d.date)} · ${escapeHtml(d.weather)} · ${escapeHtml(String(d.headcount))} on site</div><div class="text-sm text-slate-600 mt-1">${escapeHtml(d.notes)}</div></div>
-              <button onclick="window.__del('diary','${d.id}')" class="text-xs text-red-600">Delete</button>
+              <div>
+                <div class="font-semibold text-sm">${escapeHtml(d.date)} · ${escapeHtml(d.weather)} · ${escapeHtml(String(d.headcount))} on site</div>
+                <div class="text-sm text-slate-600 mt-1">${escapeHtml(d.notes)}</div>
+                ${photoThumb(d.photo)}
+              </div>
+              <button onclick="window.__del('diary','${d.id}')" class="text-xs text-red-600 self-start">Delete</button>
             </div>`).join("")}</div>`;
         document.getElementById("f-diary").onsubmit = async (e) => {
           e.preventDefault();
           const fd = new FormData(e.target);
-          await addItem("diary", Object.fromEntries(fd.entries()));
+          const photo = await compressImage(fd.get("photoFile"));
+          fd.delete("photoFile");
+          await addItem("diary", { ...Object.fromEntries(fd.entries()), photo });
           e.target.reset();
         };
         return;
@@ -232,10 +285,18 @@
             <input name="issue" placeholder="Defect / snag description" required class="border rounded-lg px-3 py-2 text-sm" />
             <input name="assignee" placeholder="Assigned to" required class="border rounded-lg px-3 py-2 text-sm" />
             <button class="bg-slate-900 text-white rounded-lg px-4 py-2 text-sm font-semibold">Log Snag</button>
+            <label class="text-xs text-slate-600 flex items-center gap-2 border rounded-lg px-3 py-2 bg-slate-50 md:col-span-4 cursor-pointer">
+              <span>📷 Attach snag photo:</span>
+              <input name="photoFile" type="file" accept="image/*" capture="environment" class="text-xs w-full" />
+            </label>
           </form>
           <div class="space-y-2">${snags.map((s) => `
-            <div class="bg-white p-4 rounded-xl border flex flex-wrap items-center justify-between gap-2">
-              <div><div class="font-semibold text-sm">${escapeHtml(s.plot)} — ${escapeHtml(s.issue)}</div><div class="text-xs text-slate-500">Assignee: ${escapeHtml(s.assignee)} · Status: <b>${escapeHtml(s.status)}</b></div></div>
+            <div class="bg-white p-4 rounded-xl border flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div class="font-semibold text-sm">${escapeHtml(s.plot)} — ${escapeHtml(s.issue)}</div>
+                <div class="text-xs text-slate-500">Assignee: ${escapeHtml(s.assignee)} · Status: <b>${escapeHtml(s.status)}</b></div>
+                ${photoThumb(s.photo)}
+              </div>
               <div class="flex gap-2">
                 <button onclick="window.__toggleSnag('${s.id}','${s.status}')" class="text-xs px-3 py-1.5 rounded bg-amber-100 text-amber-900 font-semibold">Toggle Status</button>
                 <button onclick="window.__del('snags','${s.id}')" class="text-xs text-red-600">Delete</button>
@@ -244,7 +305,9 @@
         document.getElementById("f-snag").onsubmit = async (e) => {
           e.preventDefault();
           const fd = new FormData(e.target);
-          await addItem("snags", { ...Object.fromEntries(fd.entries()), status: "Open" });
+          const photo = await compressImage(fd.get("photoFile"));
+          fd.delete("photoFile");
+          await addItem("snags", { ...Object.fromEntries(fd.entries()), status: "Open", photo });
           e.target.reset();
         };
         return;
@@ -261,16 +324,26 @@
             <input name="title" placeholder="Topic / summary" required class="border rounded-lg px-3 py-2 text-sm" />
             <input name="details" placeholder="Notes / action taken" required class="border rounded-lg px-3 py-2 text-sm" />
             <button class="bg-slate-900 text-white rounded-lg px-4 py-2 text-sm font-semibold">Record</button>
+            <label class="text-xs text-slate-600 flex items-center gap-2 border rounded-lg px-3 py-2 bg-slate-50 md:col-span-4 cursor-pointer">
+              <span>📷 Attach safety photo:</span>
+              <input name="photoFile" type="file" accept="image/*" capture="environment" class="text-xs w-full" />
+            </label>
           </form>
           <div class="space-y-2">${safety.map((h) => `
             <div class="bg-white p-4 rounded-xl border flex justify-between gap-2">
-              <div><div class="font-semibold text-sm">[${escapeHtml(h.type)}] ${escapeHtml(h.title)}</div><div class="text-sm text-slate-600">${escapeHtml(h.details)}</div></div>
-              <button onclick="window.__del('safety','${h.id}')" class="text-xs text-red-600">Delete</button>
+              <div>
+                <div class="font-semibold text-sm">[${escapeHtml(h.type)}] ${escapeHtml(h.title)}</div>
+                <div class="text-sm text-slate-600">${escapeHtml(h.details)}</div>
+                ${photoThumb(h.photo)}
+              </div>
+              <button onclick="window.__del('safety','${h.id}')" class="text-xs text-red-600 self-start">Delete</button>
             </div>`).join("")}</div>`;
         document.getElementById("f-safety").onsubmit = async (e) => {
           e.preventDefault();
           const fd = new FormData(e.target);
-          await addItem("safety", Object.fromEntries(fd.entries()));
+          const photo = await compressImage(fd.get("photoFile"));
+          fd.delete("photoFile");
+          await addItem("safety", { ...Object.fromEntries(fd.entries()), photo });
           e.target.reset();
         };
         return;
@@ -284,16 +357,26 @@
             <input name="supplier" placeholder="Supplier" required class="border rounded-lg px-3 py-2 text-sm" />
             <select name="status" class="border rounded-lg px-3 py-2 text-sm"><option>Ordered</option><option>Delivered</option><option>Delayed</option></select>
             <button class="bg-slate-900 text-white rounded-lg px-4 py-2 text-sm font-semibold">Add Delivery</button>
+            <label class="text-xs text-slate-600 flex items-center gap-2 border rounded-lg px-3 py-2 bg-slate-50 md:col-span-5 cursor-pointer">
+              <span>📷 Attach delivery note / photo:</span>
+              <input name="photoFile" type="file" accept="image/*" capture="environment" class="text-xs w-full" />
+            </label>
           </form>
           <div class="space-y-2">${materials.map((m) => `
             <div class="bg-white p-4 rounded-xl border flex justify-between gap-2">
-              <div><div class="font-semibold text-sm">${escapeHtml(m.item)} (${escapeHtml(m.qty)})</div><div class="text-xs text-slate-500">Supplier: ${escapeHtml(m.supplier)} · ${escapeHtml(m.status)}</div></div>
-              <button onclick="window.__del('materials','${m.id}')" class="text-xs text-red-600">Delete</button>
+              <div>
+                <div class="font-semibold text-sm">${escapeHtml(m.item)} (${escapeHtml(m.qty)})</div>
+                <div class="text-xs text-slate-500">Supplier: ${escapeHtml(m.supplier)} · ${escapeHtml(m.status)}</div>
+                ${photoThumb(m.photo)}
+              </div>
+              <button onclick="window.__del('materials','${m.id}')" class="text-xs text-red-600 self-start">Delete</button>
             </div>`).join("")}</div>`;
         document.getElementById("f-mat").onsubmit = async (e) => {
           e.preventDefault();
           const fd = new FormData(e.target);
-          await addItem("materials", Object.fromEntries(fd.entries()));
+          const photo = await compressImage(fd.get("photoFile"));
+          fd.delete("photoFile");
+          await addItem("materials", { ...Object.fromEntries(fd.entries()), photo });
           e.target.reset();
         };
       }
@@ -330,3 +413,4 @@
   </script>
 </body>
 </html>
+
