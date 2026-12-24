@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SiteHub UK — Clee Development</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-100 text-slate-900 min-h-screen">
+  <div id="app" class="max-w-6xl mx-auto p-4 pb-24 md:pb-8">
+    <!-- Header -->
+    <header class="bg-slate-900 text-white rounded-xl p-4 mb-4 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="inline-block w-3 h-3 rounded-full bg-amber-400"></span>
+          <h1 class="text-xl font-bold tracking-tight">SiteHub UK</h1>
+          <span class="text-xs bg-slate-800 text-amber-300 px-2 py-0.5 rounded">Clee Development</span>
+        </div>
+        <p class="text-xs text-slate-300 mt-1">Daily Diary · Snagging · Health & Safety · Materials</p>
+      </div>
+      <div class="flex items-center gap-2 flex-wrap">
+        <span id="sync-badge" class="text-xs font-semibold px-3 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40">
+          Local Demo Mode
+        </span>
+        <button id="btn-export-json" class="text-xs bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg">Export JSON</button>
+        <button id="btn-export-csv" class="text-xs bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg">Snags CSV</button>
+        <button id="btn-print" class="text-xs bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold px-3 py-1.5 rounded-lg">Print</button>
+      </div>
+    </header>
+
+    <!-- Nav -->
+    <nav class="flex gap-2 overflow-x-auto pb-2 mb-4" aria-label="Sections">
+      <button data-tab="dashboard" class="tab-btn px-3 py-2 rounded-lg text-sm font-semibold bg-slate-900 text-white">Dashboard</button>
+      <button data-tab="diary" class="tab-btn px-3 py-2 rounded-lg text-sm font-semibold bg-white text-slate-700 border">Daily Diary</button>
+      <button data-tab="snags" class="tab-btn px-3 py-2 rounded-lg text-sm font-semibold bg-white text-slate-700 border">Snagging</button>
+      <button data-tab="safety" class="tab-btn px-3 py-2 rounded-lg text-sm font-semibold bg-white text-slate-700 border">Health & Safety</button>
+      <button data-tab="materials" class="tab-btn px-3 py-2 rounded-lg text-sm font-semibold bg-white text-slate-700 border">Materials</button>
+    </nav>
+
+    <!-- Sync Diagnostics Strip -->
+    <div id="sync-status-detail" class="bg-white border border-slate-200 rounded-lg px-4 py-2.5 text-xs text-slate-600 mb-4 flex flex-wrap items-center justify-between gap-2">
+      <span id="sync-msg">Initialising Firebase...</span>
+      <span id="auth-uid" class="font-mono text-slate-500">uid: local-demo</span>
+    </div>
+
+    <!-- Content -->
+    <main id="view-container" class="space-y-4"></main>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import {
+      getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, onSnapshot, query, orderBy
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyAsklacXsMoQrjKTpa3Gji7r1fAsNIj7mQ",
+      authDomain: "clee-development.firebaseapp.com",
+      projectId: "clee-development",
+      storageBucket: "clee-development.firebasestorage.app",
+      messagingSenderId: "476332294171",
+      appId: "1:476332294171:web:4d0f3f47a4bc472c92f8be",
+      measurementId: "G-NZ74R5VE7F"
+    };
+
+    const APP_ID = "clee-development";
+    const SEED = {
+      diary: [{ id: "d1", date: new Date().toISOString().slice(0, 10), weather: "Overcast, 7°C", headcount: 11, notes: "Plot 4 blockwork complete; groundworks drainage inspected." }],
+      snags: [{ id: "s1", plot: "Plot 4 - Kitchen", issue: "Mastic seal gap along worktop", assignee: "Tiling Subbie", status: "Open" }],
+      safety: [{ id: "h1", type: "Toolbox Talk", title: "PPE & Scaffolding Inspection", details: "Weekly check completed; zero defects." }],
+      materials: [{ id: "m1", item: "Ibstock Red Bricks", qty: "2,500", supplier: "Jewson", status: "Delivered" }]
+    };
+
+    const state = {
+      tab: "dashboard",
+      cloudActive: false,
+      uid: "local-demo",
+      data: structuredClone(SEED)
+    };
+
+    const badge = document.getElementById("sync-badge");
+    const syncMsg = document.getElementById("sync-msg");
+    const authUid = document.getElementById("auth-uid");
+    const container = document.getElementById("view-container");
+
+    function setSyncUI(live, message, uid = "local-demo") {
+      state.cloudActive = live;
+      state.uid = uid;
+      authUid.textContent = `uid: ${uid}`;
+      syncMsg.textContent = message;
+      badge.textContent = live ? "Live Sync Connected" : "Local Demo Mode";
+      badge.className = live
+        ? "text-xs font-semibold px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/40"
+        : "text-xs font-semibold px-3 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40";
+    }
+
+    function saveLocal() {
+      localStorage.setItem(`sitehub_${APP_ID}`, JSON.stringify(state.data));
+    }
+
+    function loadLocal() {
+      try {
+        const raw = localStorage.getItem(`sitehub_${APP_ID}`);
+        if (raw) state.data = JSON.parse(raw);
+      } catch (_) {}
+    }
+
+    function colRef(db, name) {
+      return collection(db, "artifacts", APP_ID, "public", "data", name);
+    }
+
+    let db = null;
+
+    async function initCloud() {
+      loadLocal();
+      try {
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        db = getFirestore(app);
+
+        await signInAnonymously(auth);
+        onAuthStateChanged(auth, (user) => {
+          if (!user) return;
+          setSyncUI(true, "Connected to Clee Development Firestore.", user.uid);
+          ["diary", "snags", "safety", "materials"].forEach((key) => {
+            onSnapshot(
+              query(colRef(db, key)),
+              (snap) => {
+                state.data[key] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+                render();
+              },
+              (err) => {
+                setSyncUI(false, `Firestore listener error: ${err.code || err.message}`, user.uid);
+                render();
+              }
+            );
+          });
+        });
+      } catch (err) {
+        setSyncUI(false, `Fallback to local storage (${err.code || err.message}).`);
+        render();
+      }
+    }
+
+    async function addItem(key, payload) {
+      const record = { ...payload, createdAt: Date.now() };
+      if (state.cloudActive && db) {
+        await addDoc(colRef(db, key), record);
+      } else {
+        state.data[key].unshift({ id: crypto.randomUUID(), ...record });
+        saveLocal();
+        render();
+      }
+    }
+
+    async function toggleSnag(id, current) {
+      const next = current === "Open" ? "Resolved" : "Open";
+      if (state.cloudActive && db) {
+        await updateDoc(doc(db, "artifacts", APP_ID, "public", "data", "snags", id), { status: next });
+      } else {
+        const item = state.data.snags.find((x) => x.id === id);
+        if (item) item.status = next;
+        saveLocal();
+        render();
+      }
+    }
+
+    async function removeItem(key, id) {
+      if (state.cloudActive && db) {
+        await deleteDoc(doc(db, "artifacts", APP_ID, "public", "data", key, id));
+      } else {
+        state.data[key] = state.data[key].filter((x) => x.id !== id);
+        saveLocal();
+        render();
+      }
+    }
+
+    function escapeHtml(s = "") {
+      return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function render() {
+      document.querySelectorAll(".tab-btn").forEach((btn) => {
+        const active = btn.dataset.tab === state.tab;
+        btn.className = active
+          ? "tab-btn px-3 py-2 rounded-lg text-sm font-semibold bg-slate-900 text-white"
+          : "tab-btn px-3 py-2 rounded-lg text-sm font-semibold bg-white text-slate-700 border";
+      });
+
+      const { diary, snags, safety, materials } = state.data;
+      const openSnags = snags.filter((s) => s.status === "Open").length;
+
+      if (state.tab === "dashboard") {
+        container.innerHTML = `
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div class="bg-white p-4 rounded-xl border"><div class="text-xs text-slate-500">Diary Logs</div><div class="text-2xl font-bold">${diary.length}</div></div>
+            <div class="bg-white p-4 rounded-xl border"><div class="text-xs text-slate-500">Open Snags</div><div class="text-2xl font-bold text-amber-600">${openSnags}</div></div>
+            <div class="bg-white p-4 rounded-xl border"><div class="text-xs text-slate-500">Safety Records</div><div class="text-2xl font-bold">${safety.length}</div></div>
+            <div class="bg-white p-4 rounded-xl border"><div class="text-xs text-slate-500">Deliveries</div><div class="text-2xl font-bold">${materials.length}</div></div>
+          </div>`;
+        return;
+      }
+
+      if (state.tab === "diary") {
+        container.innerHTML = `
+          <form id="f-diary" class="bg-white p-4 rounded-xl border grid md:grid-cols-4 gap-2">
+            <input name="date" type="date" required value="${new Date().toISOString().slice(0,10)}" class="border rounded-lg px-3 py-2 text-sm" />
+            <input name="weather" placeholder="Weather (e.g. Dry, 9°C)" required class="border rounded-lg px-3 py-2 text-sm" />
+            <input name="headcount" type="number" min="0" placeholder="Headcount" required class="border rounded-lg px-3 py-2 text-sm" />
+            <button class="bg-slate-900 text-white rounded-lg px-4 py-2 text-sm font-semibold">Add Entry</button>
+            <input name="notes" placeholder="Work completed / delays" required class="border rounded-lg px-3 py-2 text-sm md:col-span-4" />
+          </form>
+          <div class="space-y-2">${diary.map((d) => `
+            <div class="bg-white p-4 rounded-xl border flex justify-between gap-2">
+              <div><div class="font-semibold text-sm">${escapeHtml(d.date)} · ${escapeHtml(d.weather)} · ${escapeHtml(String(d.headcount))} on site</div><div class="text-sm text-slate-600 mt-1">${escapeHtml(d.notes)}</div></div>
+              <button onclick="window.__del('diary','${d.id}')" class="text-xs text-red-600">Delete</button>
+            </div>`).join("")}</div>`;
+        document.getElementById("f-diary").onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          await addItem("diary", Object.fromEntries(fd.entries()));
+          e.target.reset();
+        };
+        return;
+      }
+
+      if (state.tab === "snags") {
+        container.innerHTML = `
+          <form id="f-snag" class="bg-white p-4 rounded-xl border grid md:grid-cols-4 gap-2">
+            <input name="plot" placeholder="Plot / Location" required class="border rounded-lg px-3 py-2 text-sm" />
+            <input name="issue" placeholder="Defect / snag description" required class="border rounded-lg px-3 py-2 text-sm" />
+            <input name="assignee" placeholder="Assigned to" required class="border rounded-lg px-3 py-2 text-sm" />
+            <button class="bg-slate-900 text-white rounded-lg px-4 py-2 text-sm font-semibold">Log Snag</button>
+          </form>
+          <div class="space-y-2">${snags.map((s) => `
+            <div class="bg-white p-4 rounded-xl border flex flex-wrap items-center justify-between gap-2">
+              <div><div class="font-semibold text-sm">${escapeHtml(s.plot)} — ${escapeHtml(s.issue)}</div><div class="text-xs text-slate-500">Assignee: ${escapeHtml(s.assignee)} · Status: <b>${escapeHtml(s.status)}</b></div></div>
+              <div class="flex gap-2">
+                <button onclick="window.__toggleSnag('${s.id}','${s.status}')" class="text-xs px-3 py-1.5 rounded bg-amber-100 text-amber-900 font-semibold">Toggle Status</button>
+                <button onclick="window.__del('snags','${s.id}')" class="text-xs text-red-600">Delete</button>
+              </div>
+            </div>`).join("")}</div>`;
+        document.getElementById("f-snag").onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          await addItem("snags", { ...Object.fromEntries(fd.entries()), status: "Open" });
+          e.target.reset();
+        };
+        return;
+      }
+
+      if (state.tab === "safety") {
+        container.innerHTML = `
+          <form id="f-safety" class="bg-white p-4 rounded-xl border grid md:grid-cols-4 gap-2">
+            <select name="type" class="border rounded-lg px-3 py-2 text-sm">
+              <option>Toolbox Talk</option>
+              <option>Near Miss</option>
+              <option>Incident</option>
+            </select>
+            <input name="title" placeholder="Topic / summary" required class="border rounded-lg px-3 py-2 text-sm" />
+            <input name="details" placeholder="Notes / action taken" required class="border rounded-lg px-3 py-2 text-sm" />
+            <button class="bg-slate-900 text-white rounded-lg px-4 py-2 text-sm font-semibold">Record</button>
+          </form>
+          <div class="space-y-2">${safety.map((h) => `
+            <div class="bg-white p-4 rounded-xl border flex justify-between gap-2">
+              <div><div class="font-semibold text-sm">[${escapeHtml(h.type)}] ${escapeHtml(h.title)}</div><div class="text-sm text-slate-600">${escapeHtml(h.details)}</div></div>
+              <button onclick="window.__del('safety','${h.id}')" class="text-xs text-red-600">Delete</button>
+            </div>`).join("")}</div>`;
+        document.getElementById("f-safety").onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          await addItem("safety", Object.fromEntries(fd.entries()));
+          e.target.reset();
+        };
+        return;
+      }
+
+      if (state.tab === "materials") {
+        container.innerHTML = `
+          <form id="f-mat" class="bg-white p-4 rounded-xl border grid md:grid-cols-5 gap-2">
+            <input name="item" placeholder="Material" required class="border rounded-lg px-3 py-2 text-sm" />
+            <input name="qty" placeholder="Qty" required class="border rounded-lg px-3 py-2 text-sm" />
+            <input name="supplier" placeholder="Supplier" required class="border rounded-lg px-3 py-2 text-sm" />
+            <select name="status" class="border rounded-lg px-3 py-2 text-sm"><option>Ordered</option><option>Delivered</option><option>Delayed</option></select>
+            <button class="bg-slate-900 text-white rounded-lg px-4 py-2 text-sm font-semibold">Add Delivery</button>
+          </form>
+          <div class="space-y-2">${materials.map((m) => `
+            <div class="bg-white p-4 rounded-xl border flex justify-between gap-2">
+              <div><div class="font-semibold text-sm">${escapeHtml(m.item)} (${escapeHtml(m.qty)})</div><div class="text-xs text-slate-500">Supplier: ${escapeHtml(m.supplier)} · ${escapeHtml(m.status)}</div></div>
+              <button onclick="window.__del('materials','${m.id}')" class="text-xs text-red-600">Delete</button>
+            </div>`).join("")}</div>`;
+        document.getElementById("f-mat").onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          await addItem("materials", Object.fromEntries(fd.entries()));
+          e.target.reset();
+        };
+      }
+    }
+
+    window.__toggleSnag = toggleSnag;
+    window.__del = removeItem;
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.onclick = () => { state.tab = btn.dataset.tab; render(); };
+    });
+
+    document.getElementById("btn-export-json").onclick = () => {
+      const blob = new Blob([JSON.stringify(state.data, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "clee-development-sitehub.json";
+      a.click();
+    };
+
+    document.getElementById("btn-export-csv").onclick = () => {
+      const rows = [["Plot", "Issue", "Assignee", "Status"], ...state.data.snags.map((s) => [s.plot, s.issue, s.assignee, s.status])];
+      const csv = rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+      a.download = "clee-development-snags.csv";
+      a.click();
+    };
+
+    document.getElementById("btn-print").onclick = () => window.print();
+
+    render();
+    initCloud();
+  </script>
+</body>
+</html>
